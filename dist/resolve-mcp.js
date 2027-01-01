@@ -228,6 +228,39 @@ function createBootGuard({ processes = resolveProcesses, alive = isAlive } = {})
 		}
 	};
 }
+// src/clipStarts.ts
+/** Past this many clips at once a script gains little from their places, and gets longer by them. */
+const MOST_CLIPS = 100;
+/** Clips remembered before starting over, so a long session doesn't grow without end. */
+const MOST_REMEMBERED = 1e5;
+/** runScript, remembering where the clips in each result start and passing it on as ARGS["starts"] for those in args. */
+function rememberingClipStarts(run) {
+	const starts = /* @__PURE__ */ new Map();
+	function learn(value) {
+		if (typeof value !== "object" || value === null) return;
+		const { id, start } = value;
+		if (typeof id === "string" && typeof start === "number") {
+			if (starts.size >= MOST_REMEMBERED) starts.clear();
+			starts.set(id, start);
+		}
+		for (const child of Object.values(value)) learn(child);
+	}
+	function* known(value) {
+		if (typeof value === "string") {
+			const start = starts.get(value);
+			if (start !== void 0) yield [value, start];
+		} else if (typeof value === "object" && value !== null) for (const child of Object.values(value)) yield* known(child);
+	}
+	return async (name, args, timeoutSeconds) => {
+		const seen = Object.fromEntries(known(args));
+		const result = await run(name, Object.keys(seen).length > 0 && Object.keys(seen).length <= MOST_CLIPS ? {
+			...args,
+			starts: seen
+		} : args, timeoutSeconds);
+		learn(result);
+		return result;
+	};
+}
 // src/locate.ts
 const MAC_PATHS = ["/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Applications/ResolveMCP", "/Applications/DaVinci Resolve Studio.app/Contents/Applications/ResolveMCP"];
 const LINUX_PATH = "/opt/resolve/bin/ResolveMCP";
@@ -439,13 +472,13 @@ function createResolveConnection({ command, args = [], processes, alive }) {
 	return {
 		command,
 		callTool,
-		async runScript(name, args, timeoutSeconds = 30) {
+		runScript: rememberingClipStarts(async (name, args, timeoutSeconds = 30) => {
 			const seconds = Math.min(Math.max(1, Math.round(timeoutSeconds)), MAX_SCRIPT_SECONDS);
 			return parseScriptResult(await callTool("run_script", {
 				script: scriptSource(name, args),
 				timeout: seconds
 			}, (seconds + 20) * 1e3));
-		},
+		}),
 		close: () => reset("Linker-Edit closed the connection.")
 	};
 }
@@ -2879,6 +2912,8 @@ const ITEM_LIMITS = [
 	5,
 	2
 ];
+/** The most items of one list a shortened result shows. */
+const MAX_LIST_ITEMS = ITEM_LIMITS[0];
 /** A JSON result with its long lists capped, or a plain cut when it isn't JSON; null when it fits. */
 function shortenText(text, max = MAX_TOOL_OUTPUT_CHARS) {
 	if (text.length <= max) return null;
@@ -4100,6 +4135,15 @@ async function smartReframe(connection, timeline, item, context) {
 }
 /** Tools that do part or all of their work in Node, around Resolve's scripts. */
 const HANDLERS = {
+	get_timeline(connection, input) {
+		return connection.runScript("tool_get_timeline", {
+			...input,
+			shown: {
+				rows: MAX_LIST_ITEMS,
+				chars: MAX_TOOL_OUTPUT_CHARS
+			}
+		}, 30);
+	},
 	async list_media(connection, input) {
 		const search = text(input.search);
 		return connection.runScript("tool_list_media", {

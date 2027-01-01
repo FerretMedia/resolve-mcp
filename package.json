@@ -1,6 +1,6 @@
 {
   "name": "@linker-edit/resolve-mcp",
-  "version": "0.7.0-nightly.20261220.920",
+  "version": "0.7.0-nightly.20270101.1100",
   "private": true,
   "type": "module",
   "description": "Edit the project open in DaVinci Resolve Studio from Claude Code, Codex, T3 Code or any MCP client.",
